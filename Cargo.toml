@@ -1,0 +1,51 @@
+[package]
+name = "alphonso-icu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "BSD-3-Clause"
+repository = "https://github.com/gauravsaini/alphonso-icu"
+authors = ["Gaurav Saini <bot@nousresearch.com>"]
+description = "Local-first, self-reflecting observability, telemetry, crash diagnostics, and stdio MCP introspection crate for Rust desktop and multi-process stacks."
+keywords = ["observability", "tracing", "mcp", "diagnostics", "telemetry"]
+categories = ["development-tools::debugging", "command-line-utilities"]
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+allow_attributes = "deny"
+wildcard_imports = "deny"
+
+[features]
+default = ["enabled"]
+enabled = []
+
+[lib]
+name = "alphonso_icu"
+path = "src/lib.rs"
+
+[[bin]]
+name = "alphonso-icu"
+path = "src/bin/alphonso-icu.rs"
+required-features = ["enabled"]
+
+[dependencies]
+rustix = { version = "1.0", features = ["fs", "event", "mm", "net", "pipe", "process", "pty", "rand", "shm", "stdio", "termios", "time"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
