@@ -13,7 +13,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::anomaly::{Anomaly, AnomalyKind, BaselineStore, leak_trend};
+use crate::anomaly::{leak_trend_recovered, Anomaly, AnomalyKind, BaselineStore, leak_trend};
 use crate::bundle::{
     ChildDeathBundleInput, CrashReason, StateProvider, write_child_death_bundle, write_crash_bundle,
 };
@@ -532,23 +532,25 @@ fn run_background_sampler(
                     }
                 }
                 let slice: Vec<(f64, f64)> = rss_history.iter().copied().collect();
-                if now_s.saturating_sub(last_leak_warn_s) >= LEAK_WARN_COOLDOWN_SECS
-                    && let Some(leak) = leak_trend("proc.rss_mib", &slice, 1800.0, 32.0, 0.85)
-                {
-                    last_leak_warn_s = now_s;
-                    record_anomaly(
-                        &core.anomalies,
-                        Anomaly {
-                            kind: AnomalyKind::LeakTrend,
-                            subject: leak.metric,
-                            value: leak.latest_value,
-                            baseline: leak.slope_per_hour,
-                            summary: format!(
-                                "sustained RSS growth {:.1} MiB/hr (monotonic={:.2})",
-                                leak.slope_per_hour, leak.monotonic_ratio
-                            ),
-                        },
-                    );
+                if let Some(leak) = leak_trend("proc.rss_mib", &slice, 1800.0, 32.0, 0.85) {
+                    if now_s.saturating_sub(last_leak_warn_s) >= LEAK_WARN_COOLDOWN_SECS {
+                        last_leak_warn_s = now_s;
+                        record_anomaly(
+                            &core.anomalies,
+                            Anomaly {
+                                kind: AnomalyKind::LeakTrend,
+                                subject: leak.metric,
+                                value: leak.latest_value,
+                                baseline: leak.slope_per_hour,
+                                summary: format!(
+                                    "sustained RSS growth {:.1} MiB/hr (monotonic={:.2})",
+                                    leak.slope_per_hour, leak.monotonic_ratio
+                                ),
+                            },
+                        );
+                    }
+                } else if leak_trend_recovered(&slice, 900.0, 32.0, 0.85) {
+                    clear_anomaly(&core.anomalies, AnomalyKind::LeakTrend, "proc.rss_mib");
                 }
 
                 check_filter_override(&core, now_s, &mut active_override, &default_directives);
@@ -574,10 +576,34 @@ fn record_anomaly(store: &Mutex<Vec<Anomaly>>, anom: Anomaly) {
         anom.summary
     );
     if let Ok(mut guard) = store.lock() {
+        if anom.kind == AnomalyKind::LeakTrend {
+            guard.retain(|existing| {
+                !(existing.kind == AnomalyKind::LeakTrend && existing.subject == anom.subject)
+            });
+        }
         if guard.len() >= 64 {
             let _ = guard.remove(0);
         }
         guard.push(anom);
+    }
+}
+
+fn clear_anomaly(store: &Mutex<Vec<Anomaly>>, kind: AnomalyKind, subject: &str) {
+    let removed = if let Ok(mut guard) = store.lock() {
+        let before = guard.len();
+        guard.retain(|existing| !(existing.kind == kind && existing.subject == subject));
+        before.saturating_sub(guard.len())
+    } else {
+        0
+    };
+    if removed > 0 {
+        tracing::info!(
+            event = "icu.anomaly.cleared",
+            metric = subject,
+            anomaly_kind = ?kind,
+            removed_count = removed,
+            "cleared resolved anomaly after sustained flat plateau"
+        );
     }
 }
 

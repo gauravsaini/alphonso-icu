@@ -183,6 +183,40 @@ pub fn leak_trend(
     }
 }
 
+/// Returns `true` when the trailing `recovery_span_secs` window shows no sustained leak trend.
+#[must_use]
+pub fn leak_trend_recovered(
+    samples: &[(f64, f64)],
+    recovery_span_secs: f64,
+    min_slope_per_hour: f64,
+    min_monotonic_ratio: f64,
+) -> bool {
+    if samples.len() < 4 || recovery_span_secs <= 0.0 || !recovery_span_secs.is_finite() {
+        return false;
+    }
+    let Some(&(last_t, _)) = samples.last() else {
+        return false;
+    };
+    let cutoff_t = last_t - recovery_span_secs;
+    let start_idx = samples.partition_point(|&(t, _)| t < cutoff_t);
+    let window = &samples[start_idx..];
+    if window.len() < 4 {
+        return false;
+    }
+    let first_t = window[0].0;
+    if (last_t - first_t) < recovery_span_secs * 0.9 {
+        return false;
+    }
+    leak_trend(
+        "recovery_check",
+        window,
+        recovery_span_secs * 0.9,
+        min_slope_per_hour,
+        min_monotonic_ratio,
+    )
+    .is_none()
+}
+
 /// Pure sliding-window restart storm detector for supervised services.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestartWindow {
@@ -298,5 +332,22 @@ mod tests {
         win = w;
         let (_, storm) = win.record(200_000);
         assert!(!storm);
+    }
+
+    #[test]
+    fn leak_trend_recovers_after_fifteen_minute_plateau() {
+        // Simulate 35-minute startup RSS warm-up (222.0 -> 306.0 MiB at 60s intervals)
+        let mut samples: Vec<(f64, f64)> = (0..=35)
+            .map(|m| (m as f64 * 60.0, 222.0 + (m as f64) * 2.4))
+            .collect();
+        assert!(leak_trend("proc.rss_mib", &samples, 1800.0, 32.0, 0.85).is_some());
+        assert!(!leak_trend_recovered(&samples, 900.0, 32.0, 0.85));
+
+        // Append a 16-minute flat plateau around 306.0 MiB (+/- 0.05 MiB)
+        for m in 36..=51 {
+            let jitter = if m % 2 == 0 { 0.05 } else { -0.05 };
+            samples.push((m as f64 * 60.0, 306.0 + jitter));
+        }
+        assert!(leak_trend_recovered(&samples, 900.0, 32.0, 0.85));
     }
 }
